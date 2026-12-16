@@ -18,6 +18,10 @@ from gateway import access_log
 from tests.conftest import MAPPED_SUBJECT, UNMAPPED_SUBJECT
 
 LOGGER_NAME = "gateway.access"
+OTHER_ORGANIZATION_SUBJECT = (
+    "wimse://identity.anthropic.com/org/org_0000000000000000001EXAMPLE/agent/"
+    "cagt_0000000000000000000EXAMPLE"
+)
 
 
 @pytest.fixture
@@ -51,6 +55,19 @@ def test_unmapped_subject_is_logged_with_its_subject(harness, decisions):
             },
         )
     ]
+
+
+def test_subject_of_an_organization_not_in_the_config_is_logged_apart(
+    organization_harness, decisions
+):
+    token = organization_harness.mint(sub=OTHER_ORGANIZATION_SUBJECT)
+    response = organization_harness.get("/list-services", token=token)
+    assert response.status_code == 403
+    assert response.json() == {"detail": "agent is not mapped to a principal"}
+    [(level, entry)] = decisions()
+    assert level == logging.WARNING
+    assert entry["reason"] == "organization_not_in_config"
+    assert entry["subject"] == OTHER_ORGANIZATION_SUBJECT
 
 
 def test_accepted_request_is_logged_with_subject_and_principal(harness, decisions):

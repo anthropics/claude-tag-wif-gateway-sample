@@ -115,6 +115,25 @@ class AccessConfig:
             return self.channel_principals.get(channel_id)
         return None
 
+    def is_outside_named_organizations(self, subject: str) -> bool:
+        """Returns whether a subject is outside the organizations the config names.
+
+        Organization entries and the registration test agent's subject entry name an
+        organization. Other subject entries don't. With none named, returns False.
+        """
+        named = set(self.organization_principals)
+        named.update(
+            _organization_prefix(pin)
+            for pin in self.subject_principals
+            if pin.endswith(AGENT_PATH_SEGMENT + REGISTRATION_TEST_AGENT_ID)
+        )
+        return bool(named) and _organization_prefix(subject) not in named
+
+
+def _organization_prefix(subject: str) -> str:
+    head, separator, _ = subject.partition(AGENT_PATH_SEGMENT)
+    return head + separator
+
 
 def _validated_subject_prefix(prefix: str) -> str:
     # Requiring the trailing "/agent/" anchors the match at the path
