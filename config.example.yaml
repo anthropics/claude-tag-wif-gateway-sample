@@ -1,11 +1,13 @@
 ---
 # Example configuration for the Claude Tag sample gateway.
 # Copy this file to config.yaml and replace every value with your own.
-# The IDs below are deliberately implausible placeholders, except the
-# reserved connection-check control agent, which is the same for every
-# organization. Your organization ID is the org_ segment of the Subject
-# prefix shown in the Connect a gateway dialog; an agent's ID appears in
-# this gateway's authorization log after the agent's first request.
+# The IDs below are placeholders, except the connection check's reserved
+# agent ID, which is the same for every organization. Your organization
+# ID is the part of your Subject prefix that starts with org_. The
+# Connect a gateway dialog shows that prefix. An agent's ID appears in
+# this gateway's authorization log after the agent's first request. The
+# log can also hold subjects from other organizations, so copy a subject
+# here only if it starts with your Subject prefix.
 
 # The gateway address you connect in the console. The console requires
 # it to be the gateway's https root URL, with no path or query string.

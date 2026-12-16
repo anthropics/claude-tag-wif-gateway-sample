@@ -15,6 +15,7 @@ from gateway.mapping import AccessConfig
 from tests.conftest import (
     CONTROL_SUBJECT,
     MAPPED_CHANNEL,
+    MAPPED_SUBJECT,
     ORGANIZATION_PREFIX,
     TEST_AUDIENCE,
     TEST_CONFIG_WITH_ORGANIZATION,
@@ -57,6 +58,89 @@ def test_example_config_maps_by_exact_subject_only():
     config = AccessConfig.load(EXAMPLE_CONFIG_PATH)
     assert config.organization_principals == {}
     assert config.subject_principals
+
+
+def test_organization_entry_names_its_organization(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        f"""
+audience: "{TEST_AUDIENCE}"
+organization_principals:
+  - subject_prefix: "{ORGANIZATION_PREFIX}"
+    principal: "organization-agent"
+"""
+    )
+    config = AccessConfig.load(str(path))
+    assert not config.is_outside_named_organizations(UNMAPPED_SUBJECT)
+    assert config.is_outside_named_organizations(
+        UNMAPPED_SUBJECT.replace("EXAMPLE/agent/", "EXAMPLE2/agent/")
+    )
+
+
+def test_control_subject_names_its_organization(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        f"""
+audience: "{TEST_AUDIENCE}"
+principals:
+  - subject: "{CONTROL_SUBJECT}"
+    principal: "registration-test-control"
+"""
+    )
+    config = AccessConfig.load(str(path))
+    assert not config.is_outside_named_organizations(UNMAPPED_SUBJECT)
+    assert config.is_outside_named_organizations(
+        UNMAPPED_SUBJECT.replace("EXAMPLE/agent/", "EXAMPLE2/agent/")
+    )
+
+
+def test_agent_pin_does_not_name_its_organization(tmp_path):
+    other_organization_subject = UNMAPPED_SUBJECT.replace(
+        "EXAMPLE/agent/", "EXAMPLE2/agent/"
+    )
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        f"""
+audience: "{TEST_AUDIENCE}"
+principals:
+  - subject: "{CONTROL_SUBJECT}"
+    principal: "registration-test-control"
+  - subject: "{other_organization_subject}"
+    principal: "pinned-agent"
+"""
+    )
+    config = AccessConfig.load(str(path))
+    assert config.is_outside_named_organizations(
+        other_organization_subject.replace("cagt_0", "cagt_1")
+    )
+    assert not config.is_outside_named_organizations(UNMAPPED_SUBJECT)
+
+
+@pytest.mark.parametrize(
+    "entries",
+    [
+        f"""
+principals:
+  - subject: "{MAPPED_SUBJECT}"
+    principal: "pinned-agent"
+""",
+        f"""
+channel_principals:
+  - channel_id: "{MAPPED_CHANNEL}"
+    principal: "channel-agent"
+""",
+    ],
+    ids=["agent-pin", "channel-entry"],
+)
+def test_config_naming_no_organization_cannot_tell_organizations_apart(
+    tmp_path, entries
+):
+    path = tmp_path / "config.yaml"
+    path.write_text(f'audience: "{TEST_AUDIENCE}"{entries}')
+    config = AccessConfig.load(str(path))
+    assert not config.is_outside_named_organizations(
+        UNMAPPED_SUBJECT.replace("EXAMPLE/agent/", "EXAMPLE2/agent/")
+    )
 
 
 def test_organization_prefix_maps_unpinned_agent(organization_harness):

@@ -117,6 +117,14 @@ def sanitize_downstream_path(downstream_path: str) -> str | None:
     return "/".join(safe_segments)
 
 
+def downstream_url(base_url: str, safe_path: str, query_string: bytes) -> httpx.URL:
+    """Returns the downstream URL, keeping the query string as received."""
+    # The query stays unparsed so that repeated parameters and their encoding
+    # reach the service unchanged. httpx rejects a literal "#" in a query.
+    query = query_string.replace(b"#", b"%23")
+    return httpx.URL(f"{base_url}/{safe_path}").copy_with(query=query or None)
+
+
 async def _authorize(request: Request) -> Principal:
     try:
         claims = await verify_request(request)
@@ -128,13 +136,17 @@ async def _authorize(request: Request) -> Principal:
         )
         access_log.record(request, "rejected", reason=reason)
         raise
-    principal = request.app.state.config.resolve_principal(claims)
+    config = request.app.state.config
+    principal = config.resolve_principal(claims)
     if principal is None:
         # The token is genuine but this agent has no mapping, so the
         # request is forbidden rather than unauthorized.
-        access_log.record(
-            request, "rejected", reason="unmapped_subject", subject=claims["sub"]
+        reason = (
+            "organization_not_in_config"
+            if config.is_outside_named_organizations(claims["sub"])
+            else "unmapped_subject"
         )
+        access_log.record(request, "rejected", reason=reason, subject=claims["sub"])
         raise HTTPException(
             status_code=403, detail="agent is not mapped to a principal"
         )
@@ -203,6 +215,9 @@ def create_app(
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
+        # A trailing slash redirect would name the address the gateway sees, which
+        # can differ from the address the agent called.
+        redirect_slashes=False,
     )
 
     @app.api_route("/", methods=["GET", "POST"], dependencies=[Depends(_authorize)])
@@ -211,6 +226,7 @@ def create_app(
         return {"ok": True}
 
     @app.get("/list-services")
+    @app.get("/list-services/")
     async def list_services(
         request: Request, principal: Principal = Depends(_authorize)
     ):
@@ -226,12 +242,12 @@ def create_app(
         ]
         return {"services": services}
 
+    @app.api_route("/services/{service_name}", methods=_FORWARDED_METHODS)
     @app.api_route(
         "/services/{service_name}/{downstream_path:path}", methods=_FORWARDED_METHODS
     )
     async def proxy(
         service_name: str,
-        downstream_path: str,
         request: Request,
         principal: Principal = Depends(_authorize),
     ):
@@ -250,7 +266,9 @@ def create_app(
         service = request.app.state.config.services.get(service_name)
         if service is None:
             raise HTTPException(status_code=404, detail="unknown service")
-        safe_path = sanitize_downstream_path(downstream_path)
+        safe_path = sanitize_downstream_path(
+            request.path_params.get("downstream_path", "")
+        )
         if safe_path is None:
             raise HTTPException(status_code=400, detail="invalid path")
         credential = os.environ.get(service.credential_env)
@@ -261,17 +279,20 @@ def create_app(
                 status_code=503, detail="downstream credential not configured"
             )
 
-        forwarded_headers = {
-            name: value
+        # A list of pairs lets a header sent twice reach the downstream
+        # service twice.
+        forwarded_headers = [
+            (name, value)
             for name, value in request.headers.items()
             if name.lower() in _FORWARDED_REQUEST_HEADERS
-        }
-        forwarded_headers["Authorization"] = f"Bearer {credential}"
+        ]
+        forwarded_headers.append(("Authorization", f"Bearer {credential}"))
 
         upstream_response = await request.app.state.http_client.request(
             request.method,
-            f"{service.upstream_base_url}/{safe_path}",
-            params=request.query_params,
+            downstream_url(
+                service.upstream_base_url, safe_path, request.scope["query_string"]
+            ),
             content=await request.body(),
             headers=forwarded_headers,
         )

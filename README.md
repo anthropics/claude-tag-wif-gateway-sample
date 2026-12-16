@@ -34,7 +34,9 @@ token. This gateway:
    downstream.
 6. **Logs every authorization decision** as one JSON line with the
    verified subject, so you can read an agent's full subject from the
-   log after its first request. The token itself is never logged.
+   log after its first request. Copy a subject into your config only if
+   it starts with your organization's Subject prefix. The token itself
+   is never logged.
 
 ## Layout
 
@@ -151,13 +153,15 @@ organization ID is the `org_` segment), and the **Control subject** the
 connection check uses. The console does not list agent IDs (`cagt_`):
 this gateway's authorization log records the subject of every request
 whose token verified, including requests it rejects as unmapped, so you
-can read an agent's full subject there after its first call. Check the subject in
-this order:
+can read an agent's full subject there after its first call. Copy a
+subject from the log only if it starts with your Subject prefix. Check
+the subject in this order:
 
 1. **Pin the exact agent subjects** when your use case allows it. This
    is the default and the strongest check: put exact-match entries in
-   `config.yaml` under `principals`. You update an entry when its
-   channel is recreated (see the caveat below).
+   `config.yaml` under `principals`. Add only subjects that start with
+   your Subject prefix. You update an entry when its channel is recreated
+   (see the caveat below).
 2. **Otherwise, at minimum require your organization.** Either require
    your organization's prefix on `sub`, which is the opt-in
    `organization_principals` entry described below, or check `iss`
@@ -174,7 +178,11 @@ request has none, and that token matches no `channel_principals` entry.
 
 If you do not know an agent's ID yet, its first request is rejected with
 403 and the gateway logs the full subject (see "Authorization log"
-below); copy it into `config.yaml`.
+below). Compare the subject with the Subject prefix in the **Connect a
+gateway** dialog. Copy it into `config.yaml` only if it starts with that
+prefix. The log can also show agents of other organizations, so never
+add a subject with any other prefix. If you have already pinned subjects
+from the log, check them the same way and remove any that do not match.
 
 To give every agent in your organization the same access without
 pinning each one, add an `organization_principals` entry keyed by your
@@ -199,8 +207,9 @@ channel. Deleting and recreating a channel — even with the same name —
 creates a new agent with a new subject, and pinned mappings stop
 matching with no other warning. If that happens, read the new subject
 from the authorization log (the recreated channel's first request is
-logged as `unmapped_subject`) and update `config.yaml`. An organization
-mapping keeps working across recreation.
+logged as `unmapped_subject`), check that it starts with your Subject
+prefix, and update `config.yaml`. An organization mapping keeps working
+across recreation.
 
 ### Step 4 — Connect the gateway in the console and verify end to end
 
@@ -289,13 +298,26 @@ rejections log at WARNING with a reason: `invalid_token` (missing,
 malformed, or failed verification; no subject is logged, because an
 unverified token's claims cannot be trusted), `verification_unavailable`
 (the issuer's key set could not be fetched, so the response was 503),
-`unmapped_subject` (with the verified subject, so you can pin it), or
+`unmapped_subject` (with the verified subject; no entry matches this
+agent), `organization_not_in_config` (with the verified subject; your
+control subject and `organization_principals` entries name other
+organizations), or
 `service_not_allowed` (with the subject, principal, and service; this
 line follows the request's accepted line, because the token and mapping
-passed before the service check failed). The token is never written. If
-your process already configures logging, the gateway adds no handler of
-its own; its lines go through your handlers, with the `gateway.access`
-logger set to INFO.
+passed before the service check failed).
+The token is never written. If your process already configures logging,
+the gateway adds no handler of its own; its lines go through your
+handlers, with the `gateway.access` logger set to INFO.
+
+Pin a logged subject only if it starts with your Subject prefix,
+whatever its reason. The reason only compares the subject with your
+config, so it does not replace that check. Other entries under
+`principals` do not count as naming an organization. While your control
+subject still holds the example's placeholder organization ID, your own
+unmapped agents log `organization_not_in_config`. Replace it with the
+Control subject from the **Connect a gateway** dialog. With neither a
+control subject nor an `organization_principals` entry, every unmapped
+agent logs `unmapped_subject`.
 
 ## Security properties of this sample
 
@@ -328,6 +350,14 @@ logger set to INFO.
   `Forwarded`, and similar), which would otherwise arrive on the
   gateway's credentialed connection and let an authorized agent spoof
   its network identity to your services.
+- The query string is forwarded as received, so repeated names, their
+  order, and their encoding reach the service unchanged. Only characters
+  a URL cannot carry are percent-encoded. The gateway does not read or
+  check the query; validate it in your service.
+- `/list-services` and `/services/{name}` answer directly, with or
+  without a trailing slash. The gateway sends no redirect for a slash,
+  because a redirect would name the address the gateway sees, which can
+  differ from the address the agent called.
 - Proxied path segments are decoded, checked for traversal (including
   multiply encoded forms), and re-encoded to one unambiguous encoding
   before the upstream URL is built. The check is deliberately

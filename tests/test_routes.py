@@ -8,6 +8,8 @@
 
 """Readiness, discovery, and proxy route tests."""
 
+import pytest
+from gateway.main import downstream_url
 from tests.conftest import TEST_CREDENTIAL, TEST_UPSTREAM, UNMAPPED_SUBJECT
 
 
@@ -20,6 +22,117 @@ def test_proxy_forwards_and_injects_credential(harness):
     upstream = harness.upstream_requests[0]
     assert str(upstream.url) == f"{TEST_UPSTREAM}/v1/things?q=1"
     assert upstream.headers["authorization"] == f"Bearer {TEST_CREDENTIAL}"
+
+
+def test_proxy_forwards_repeated_query_parameters_in_order(harness):
+    token = harness.mint()
+    response = harness.client.delete(
+        "/services/example-api/v1/things?id=1&id=2&other=x&id=3",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert response.status_code == 200
+    [upstream] = harness.upstream_requests
+    assert upstream.method == "DELETE"
+    assert upstream.url.query == b"id=1&id=2&other=x&id=3"
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "blank=&other=",
+        "flag",
+        "space=a%20b",
+        "plus=a+b",
+        "literal-plus=a%2Bb",
+        "reserved=a%26b%3Dc",
+        "slash=a/b",
+        "not-utf-8=%FF",
+        "semicolon=a;b=c",
+    ],
+)
+def test_proxy_forwards_the_query_string_unchanged(harness, query):
+    token = harness.mint()
+    response = harness.get(f"/services/example-api/v1/things?{query}", token=token)
+    assert response.status_code == 200
+    [upstream] = harness.upstream_requests
+    assert upstream.url.query.decode() == query
+
+
+def test_downstream_url_encodes_a_literal_fragment_character():
+    url = downstream_url(TEST_UPSTREAM, "v1/things", b"q=a#b&other=1")
+    assert url.query == b"q=a%23b&other=1"
+    assert url.fragment == ""
+
+
+def test_proxy_forwards_a_repeated_allowlisted_header(harness):
+    token = harness.mint()
+    harness.client.get(
+        "/services/example-api/v1/things",
+        headers=[
+            ("Authorization", f"Bearer {token}"),
+            ("Accept", "application/json"),
+            ("Accept", "text/plain"),
+        ],
+    )
+    [upstream] = harness.upstream_requests
+    assert upstream.headers.get_list("accept") == ["application/json", "text/plain"]
+
+
+@pytest.mark.parametrize("path", ["/list-services", "/list-services/"])
+def test_discovery_route_answers_with_or_without_a_trailing_slash(harness, path):
+    response = harness.client.get(
+        path,
+        headers={"Authorization": f"Bearer {harness.mint()}"},
+        follow_redirects=False,
+    )
+    assert response.status_code == 200
+    assert [s["name"] for s in response.json()["services"]] == ["example-api"]
+
+
+@pytest.mark.parametrize("method", ["GET", "POST", "PUT", "PATCH", "DELETE"])
+def test_proxy_forwards_a_service_path_with_no_trailing_slash(harness, method):
+    response = harness.client.request(
+        method,
+        "/services/example-api?id=1&id=2",
+        content=b"body",
+        headers={"Authorization": f"Bearer {harness.mint()}"},
+        follow_redirects=False,
+    )
+    assert response.status_code == 200
+    [upstream] = harness.upstream_requests
+    assert upstream.method == method
+    assert str(upstream.url) == f"{TEST_UPSTREAM}/?id=1&id=2"
+    assert upstream.content == b"body"
+
+
+def test_query_parameter_does_not_set_the_downstream_path(harness):
+    token = harness.mint()
+    response = harness.get(
+        "/services/example-api?downstream_path=v1/things", token=token
+    )
+    assert response.status_code == 200
+    [upstream] = harness.upstream_requests
+    assert upstream.url.path == "/"
+
+
+def test_service_path_with_no_trailing_slash_checks_the_service(harness):
+    token = harness.mint()
+    response = harness.get("/services/other-api", token=token)
+    assert response.status_code == 403
+    assert harness.upstream_requests == []
+
+
+@pytest.mark.parametrize("path", ["/list-services/", "/services/example-api"])
+def test_both_forms_of_a_path_need_a_token(harness, path):
+    response = harness.client.get(path, follow_redirects=False)
+    assert response.status_code == 401
+    assert "location" not in response.headers
+
+
+def test_path_with_extra_slashes_is_not_redirected(harness):
+    response = harness.client.get("/list-services//", follow_redirects=False)
+    assert response.status_code == 404
+    assert "location" not in response.headers
 
 
 def test_proxy_never_forwards_the_agent_token(harness):
